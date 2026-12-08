@@ -11,7 +11,7 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var table = {
-      wa_bundle: wa_bundle, wa_submit: wa_submit, wa_orderSave: wa_orderSave, wa_orderDelete: wa_orderDelete,
+      wa_publicInfo: wa_publicInfo, wa_bundle: wa_bundle, wa_submit: wa_submit, wa_orderSave: wa_orderSave, wa_orderDelete: wa_orderDelete,
       wa_studentSave: wa_studentSave, wa_studentDelete: wa_studentDelete,
       wa_ingSave: wa_ingSave, wa_ingDelete: wa_ingDelete, wa_settingsSave: wa_settingsSave
     };

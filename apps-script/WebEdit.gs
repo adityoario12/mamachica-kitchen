@@ -261,6 +261,12 @@ function wa_settingsSave(pin, p) {
       st.getRange('C19').setValue(basis);
       if (g.asOf) st.getRange('C17').setValue(we_date_(ss, g.asOf, 'As-of date')); else st.getRange('C17').setFormula('=TODAY()');
       if (g.link !== undefined) st.getRange('M17').setValue(wa_text_(g.link));
+      if (g.logo !== undefined) {                               // '' removes the logo; otherwise a small PNG / JPEG / WebP picture as a data URL
+        const lg = String(g.logo || '');
+        if (lg && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(lg)) throw new Error('The logo must be a PNG, JPEG or WebP picture.');
+        if (lg.length > 45000) throw new Error('The logo is too large. Please use a smaller picture.');
+        st.getRange(WA.logo).setNumberFormat('@').setValue(lg);
+      }
       done.push('general');
     }
     if (p.weeks) {

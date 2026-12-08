@@ -41,6 +41,7 @@ const WA = {
   schools: { first: 8, last: 11 },           // Settings B8:F11  (name, snack, lunch, snack cost, lunch cost)
   pay: { first: 23, last: 26, col: 12, greeting: 'L29', thanks: 'L32', maxPara: 600 },   // Settings L23:N26 accounts, L29 greeting, L32 thank-you
   weeks: { first: 23, last: 75 },            // Settings B23:J75 (batch, Monday, Friday, due, labour, gasoline, utilities, other, total)
+  logo: 'L35',                               // Settings L35: the logo (a small square picture stored as text, set from Settings > General)
   payment: 'M8:M10', repeat: 'W8:W13',       // Settings dropdown lists
   maxFails: 5, lockSeconds: 900,
   maxText: 300
@@ -55,6 +56,13 @@ function doGet(e) {
 }
 
 // ---------- public calls used by the page (names must NOT end with "_") ----------
+
+/** Business name + logo for the PIN screen. No PIN needed: it holds nothing private. */
+function wa_publicInfo() {
+  const st = SpreadsheetApp.getActive().getSheetByName(WA.settings);
+  const logo = String(st.getRange(WA.logo).getValue() || '');
+  return { biz: String(st.getRange('C15').getValue() || '').trim() || 'MaMaChiCa Kitchen', logo: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(logo) ? logo : '' };
+}
 
 /** Saves one order (and the student's details) - same rules as the Order Form tab. */
 function wa_submit(pin, p) {

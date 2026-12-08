@@ -56,7 +56,8 @@ function wb_build_(ss) {
     general: { biz: wb_str_(st.getRange('C15').getValue()) || 'MaMaChiCa Kitchen', dueDays: wb_num_(st.getRange('C16').getValue()),
                asOf: wb_day_(ss, asOfCell.getValue()), asOfLive: String(asOfCell.getFormula() || '').toUpperCase().indexOf('TODAY') >= 0,
                cutFee: wb_num_(st.getRange('C18').getValue()), cutBasis: wb_str_(st.getRange('C19').getValue()) || 'Off',
-               link: wb_str_(st.getRange('M17').getValue()) },
+               link: wb_str_(st.getRange('M17').getValue()),
+               logo: (function (v) { v = String(v || ''); return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(v) ? v : ''; })(st.getRange(WA.logo).getValue()) },
     lists: { status: list('L8:L12'), payment: list(WA.payment), days: list('N8:N12'), forMeal: list('S8:S12'),
              repeat: list(WA.repeat), basis: list('AA8:AA12') }
   };
