@@ -1,0 +1,127 @@
+/**
+ * =====================================================================
+ *  WebData.gs  -  reads every tab into one "bundle" for the web page.
+ *  The page does the filtering / totals itself; money columns come from the
+ *  sheet's own formulas (Orders V..AA, Ledger, Master Data N..S), so the web
+ *  page and the spreadsheet can never disagree on a price rule.
+ *  Dates are sent as 'yyyy-MM-dd' text (google.script.run cannot return Date).
+ * =====================================================================
+ */
+
+// Orders columns (1-based): A week, B student, C status, D school, E class, F special, G note,
+// H..L snack Mon-Fri, M..Q lunch Mon-Fri, R deliver, S destination, T snack qty, U lunch qty, V order value,
+// W order status, X payment status, Y paid, Z unpaid, AA overdue, AC amount paid (tf), AD snack price, AE lunch price,
+// AF cutlery add-on, AG due date, BA extra charge, BB credit,
+// BG..CA extra orders (3 x name, price per portion, Mon-Fri ticks), CE extra orders total (formula).
+// Master Data: T..AB latest extra orders (3 x name, price, days text), AC total extras.
+const WD = { ordersCols: 83, mdCols: 29, ledgerCols: 19, ledgerFirst: 7, ledgerLast: 271, ingFirst: 11, ingLast: 210, ingCols: 13 };
+
+function wa_bundle(pin) {
+  return wa_guard_(pin, function (ss) { const b = wb_build_(ss); b.ok = true; return b; });
+}
+
+// Monday (yyyy-MM-dd) of the week containing a yyyy-MM-dd date; '' for blanks.
+function wb_monday_(ymd) {
+  if (!ymd) return '';
+  const p = ymd.split('-'), d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2]));
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+function wb_num_(v) { return typeof v === 'number' ? v : (v === '' || v === null || v === undefined || isNaN(Number(v)) ? 0 : Number(v)); }
+function wb_str_(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+function wb_day_(ss, v) { return v instanceof Date ? ymd_(ss, v) : ''; }
+
+function wb_build_(ss) {
+  const tz = ss.getSpreadsheetTimeZone();
+  const st = ss.getSheetByName(WA.settings);
+  const list = function (a1) { return st.getRange(a1).getValues().map(function (x) { return wb_str_(x[0]); }).filter(Boolean); };
+
+  // ----- settings -----
+  const sc = WA.schools, wk = WA.weeks;
+  const schools = st.getRange(sc.first, 2, sc.last - sc.first + 1, 5).getValues().map(function (r, i) {
+    return { row: sc.first + i, name: wb_str_(r[0]), snack: wb_num_(r[1]), lunch: wb_num_(r[2]), snackCost: wb_num_(r[3]), lunchCost: wb_num_(r[4]) };
+  });
+  const weeks = st.getRange(wk.first, 2, wk.last - wk.first + 1, 9).getValues().map(function (r, i) {
+    return { row: wk.first + i, batch: r[0], start: wb_day_(ss, r[1]), end: wb_day_(ss, r[2]), due: wb_day_(ss, r[3]),
+             labour: r[4] === '' ? '' : wb_num_(r[4]), gas: r[5] === '' ? '' : wb_num_(r[5]), util: r[6] === '' ? '' : wb_num_(r[6]),
+             other: r[7] === '' ? '' : wb_num_(r[7]), fixed: wb_num_(r[8]) };
+  }).filter(function (w) { return w.start; });
+  const pay = { accounts: st.getRange(WA.pay.first, WA.pay.col, WA.pay.last - WA.pay.first + 1, 3).getDisplayValues().map(function (r, i) {
+                  return { row: WA.pay.first + i, bank: wb_str_(r[0]), number: wb_str_(r[1]), name: wb_str_(r[2]) };
+                }),
+                greeting: wb_str_(st.getRange(WA.pay.greeting).getValue()), thanks: wb_str_(st.getRange(WA.pay.thanks).getValue()) };
+  const asOfCell = st.getRange('C17');
+  const settings = {
+    schools: schools, weeks: weeks, pay: pay,
+    general: { biz: wb_str_(st.getRange('C15').getValue()) || 'MaMaChiCa Kitchen', dueDays: wb_num_(st.getRange('C16').getValue()),
+               asOf: wb_day_(ss, asOfCell.getValue()), asOfLive: String(asOfCell.getFormula() || '').toUpperCase().indexOf('TODAY') >= 0,
+               cutFee: wb_num_(st.getRange('C18').getValue()), cutBasis: wb_str_(st.getRange('C19').getValue()) || 'Off',
+               link: wb_str_(st.getRange('M17').getValue()) },
+    lists: { status: list('L8:L12'), payment: list(WA.payment), days: list('N8:N12'), forMeal: list('S8:S12'),
+             repeat: list(WA.repeat), basis: list('AA8:AA12') }
+  };
+
+  // ----- students (Master Data) -----
+  const md = ss.getSheetByName(MD.sheet);
+  const students = [];
+  md.getRange(MD.first, 1, MD.last - MD.first + 1, WD.mdCols).getValues().forEach(function (r, i) {
+    if (wb_str_(r[1]) === '') return;
+    const sx = [0, 1, 2].map(function (k) {
+      const nm = wb_str_(r[19 + 3 * k]), daysTxt = wb_str_(r[21 + 3 * k]);
+      return { name: nm, price: r[20 + 3 * k] === '' ? '' : wb_num_(r[20 + 3 * k]),
+               days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map(function (d) { return daysTxt.indexOf(d) >= 0; }) };
+    });
+    students.push({ extras: sx, extrasTotal: wb_num_(r[28]), row: MD.first + i, id: wb_str_(r[0]), name: wb_str_(r[1]), status: wb_str_(r[2]), school: wb_str_(r[3]), cls: wb_str_(r[4]),
+      special: wb_str_(r[5]), cutlery: wb_str_(r[6]), deliver: wb_str_(r[7]), address: wb_str_(r[8]), phone: wb_str_(r[9]), note: wb_str_(r[10]),
+      wa: wb_str_(r[11]), total: wb_num_(r[13]), paid: wb_num_(r[14]), outstanding: wb_num_(r[15]), overdue: wb_num_(r[16]),
+      joined: wb_day_(ss, r[17]), credit: wb_num_(r[18]) });
+  });
+
+  // ----- orders: read only down to the last used row -----
+  const od = ss.getSheetByName(OD.sheet), total = OD.last - OD.first + 1;
+  const names = od.getRange(OD.first, 2, total, 1).getValues();
+  let lastIdx = -1;
+  for (let i = names.length - 1; i >= 0; i--) { if (wb_str_(names[i][0]) !== '') { lastIdx = i; break; } }
+  const orders = [];
+  if (lastIdx >= 0) {
+    od.getRange(OD.first, 1, lastIdx + 1, WD.ordersCols).getValues().forEach(function (r, i) {
+      if (wb_str_(r[1]) === '' || !(r[0] instanceof Date)) return;
+      const t = function (from) { return r.slice(from, from + 5).map(function (v) { return v === true; }); };
+      orders.push({ row: OD.first + i, week: ymd_(ss, r[0]), name: wb_str_(r[1]), status: wb_str_(r[2]), school: wb_str_(r[3]), cls: wb_str_(r[4]),
+        special: wb_str_(r[5]), note: wb_str_(r[6]), snack: t(7), lunch: t(12), deliver: wb_str_(r[17]), dest: wb_str_(r[18]),
+        snackQty: wb_num_(r[19]), lunchQty: wb_num_(r[20]), value: wb_num_(r[21]), orderStatus: wb_str_(r[22]), payment: wb_str_(r[23]),
+        paid: wb_num_(r[24]), unpaid: wb_num_(r[25]), overdue: wb_num_(r[26]), tf: typeof r[28] === 'number' ? r[28] : null,
+        cutOverride: wb_str_(r[57]), snackPrice: wb_num_(r[29]), lunchPrice: wb_num_(r[30]), cutlery: wb_num_(r[31]), due: wb_day_(ss, r[32]),
+        extra: wb_num_(r[52]), credit: wb_num_(r[53]),
+        extras: [0, 1, 2].map(function (k) {
+          const b = 58 + 7 * k;
+          return { name: wb_str_(r[b]), price: r[b + 1] === '' ? '' : wb_num_(r[b + 1]), days: t(b + 2) };
+        }),
+        extrasTotal: wb_num_(r[82]) });
+    });
+  }
+
+  // ----- ledger (one row per catering day) -----
+  const lg = ss.getSheetByName('Ledger'), ledger = [];
+  lg.getRange(WD.ledgerFirst, 1, WD.ledgerLast - WD.ledgerFirst + 1, WD.ledgerCols).getValues().forEach(function (r) {
+    if (!(r[0] instanceof Date)) return;
+    ledger.push({ date: ymd_(ss, r[0]), week: wb_day_(ss, r[1]), day: wb_num_(r[2]), snacks: wb_num_(r[3]), lunches: wb_num_(r[4]), revenue: wb_num_(r[5]),
+      ingredients: wb_num_(r[6]), labour: wb_num_(r[7]), gas: wb_num_(r[8]), util: wb_num_(r[9]), other: wb_num_(r[10]), cogs: wb_num_(r[11]),
+      profit: wb_num_(r[12]), snackRev: wb_num_(r[13]), lunchRev: wb_num_(r[14]), cutlery: wb_num_(r[15]), budget: wb_num_(r[16]), extra: wb_num_(r[17]), extraOrders: wb_num_(r[18]) });
+  });
+
+  // ----- ingredients -----
+  const ig = ss.getSheetByName('Ingredients'), ingredients = [];
+  ig.getRange(WD.ingFirst, 1, WD.ingLast - WD.ingFirst + 1, WD.ingCols).getValues().forEach(function (r, i) {
+    if (wb_str_(r[3]) === '' && !(r[0] instanceof Date)) return;
+    const date = wb_day_(ss, r[0]), price = r[6] === '' ? '' : wb_num_(r[6]), units = r[7] === '' ? '' : wb_num_(r[7]), portions = r[8] === '' ? '' : wb_num_(r[8]);
+    // The sheet's own formulas fill week / total / per portion; fall back to computing them if a formula cell is blank.
+    const total = r[9] === '' ? (price !== '' && units !== '' ? price * units : 0) : wb_num_(r[9]);
+    ingredients.push({ row: WD.ingFirst + i, date: date, day: wb_str_(r[1]), week: wb_day_(ss, r[2]) || wb_monday_(date), name: wb_str_(r[3]), forMeal: wb_str_(r[4]),
+      unit: wb_str_(r[5]), price: price, units: units, portions: portions,
+      total: total, perPortion: r[10] === '' ? (portions > 0 ? total / portions : 0) : wb_num_(r[10]), bought: r[11] === true, notes: wb_str_(r[12]) });
+  });
+
+  return { tz: tz, today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), settings: settings, students: students,
+           orders: orders, ledger: ledger, ingredients: ingredients };
+}
