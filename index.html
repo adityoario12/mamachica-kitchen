@@ -312,6 +312,10 @@ tr.wk-now td{background:var(--primary-soft)}
 .rm-brand .rmlogo{background:#3730A3;color:#fff}
 .xbtn{min-height:32px;min-width:32px;padding:0 8px;border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:8px;cursor:pointer;font-size:13px}
 .xbtn:hover{color:var(--err);border-color:var(--err)}
+.busy{display:flex;gap:8px;align-items:center;justify-content:center;margin:10px 0 0}
+.busy::before{content:"";flex:none;width:14px;height:14px;border-radius:50%;border:2px solid var(--line);border-top-color:currentColor;animation:busyspin .8s linear infinite}
+@keyframes busyspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.busy::before{animation-duration:2.4s}}
 
 </style>
 </head>
@@ -325,6 +329,7 @@ tr.wk-now td{background:var(--primary-soft)}
     <input id="pin" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
     <div id="lockMsg" class="banner err" role="alert" hidden></div>
     <button id="unlock" class="btn primary" style="width:100%;margin-top:12px" type="submit">Unlock</button>
+    <p id="lockBusy" class="hint busy" role="status" aria-live="polite" hidden></p>
   </form>
 </section>
 <div id="app" hidden>
@@ -1895,13 +1900,20 @@ function start() {
   renderChrome(); buildTabs(); syncTopH(); route(); resetIdle();
 }
 async function unlock(pin, silent) {
-  var btn = $('#unlock'); btn.disabled = true;
+  // Show that something is happening: the first call after a quiet spell wakes Google's server, which can take a few seconds.
+  var btn = $('#unlock'), inp = $('#pin'), busy = $('#lockBusy');
+  btn.disabled = true; inp.disabled = true; btn.textContent = silent ? 'Opening…' : 'Unlocking…';
+  $('#lockMsg').hidden = true; busy.textContent = 'Checking the PIN and loading the sheet…'; busy.hidden = false;
+  var slow = setTimeout(function () { busy.textContent = 'Still loading. Google\u2019s server is waking up, this can take a few more seconds…'; }, 5000);
   try {
     var r = await call('wa_bundle', pin);
     if (!r || !r.ok) { store('wa_pin', null); showLock(silent && !(r && r.error) ? '' : (r && r.error) || 'Could not unlock.'); return false; }
     App.pin = pin; store('wa_pin', pin); App.d = r; loadUi(); start(); return true;
   } catch (e) { showLock('Could not reach the server: ' + e.message); return false; }
-  finally { btn.disabled = false; }
+  finally {
+    clearTimeout(slow); busy.hidden = true; btn.disabled = false; inp.disabled = false; btn.textContent = 'Unlock';
+    if (!App.ready) inp.focus();
+  }
 }
 $('#lockForm').addEventListener('submit', function (ev) { ev.preventDefault(); var p = $('#pin').value.trim(); $('#pin').value = ''; unlock(p, false); });
 $('#lockBtn').addEventListener('click', function () { lockNow(''); });

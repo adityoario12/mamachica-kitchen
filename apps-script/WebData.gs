@@ -34,30 +34,43 @@ function wb_day_(ss, v) { return v instanceof Date ? ymd_(ss, v) : ''; }
 function wb_build_(ss) {
   const tz = ss.getSpreadsheetTimeZone();
   const st = ss.getSheetByName(WA.settings);
-  const list = function (a1) { return st.getRange(a1).getValues().map(function (x) { return wb_str_(x[0]); }).filter(Boolean); };
+  // Settings is read in ONE block (B8:AA75) instead of ~20 single-cell reads; v(a1) and list(a1) pick cells out of it.
+  const SB = { r: 8, c: 2 }, grid = st.getRange(SB.r, SB.c, Math.max(WA.weeks.last, 35) - SB.r + 1, 26).getValues();   // B8:AA75
+  const rc = function (a1) {
+    const m = /^([A-Z]+)(\d+)$/.exec(a1);
+    let c = 0; for (let i = 0; i < m[1].length; i++) c = c * 26 + m[1].charCodeAt(i) - 64;
+    return { r: +m[2] - SB.r, c: c - SB.c };
+  };
+  const v = function (a1) { const p = rc(a1); return grid[p.r][p.c]; };
+  const list = function (a1) {
+    const ab = a1.split(':'), p = rc(ab[0]), q = rc(ab[1]), out = [];
+    for (let i = p.r; i <= q.r; i++) { const x = wb_str_(grid[i][p.c]); if (x) out.push(x); }
+    return out;
+  };
+  const rows = function (first, last, col, n) { return grid.slice(first - SB.r, last - SB.r + 1).map(function (r) { return r.slice(col - SB.c, col - SB.c + n); }); };
 
   // ----- settings -----
   const sc = WA.schools, wk = WA.weeks;
-  const schools = st.getRange(sc.first, 2, sc.last - sc.first + 1, 5).getValues().map(function (r, i) {
+  const schools = rows(sc.first, sc.last, 2, 5).map(function (r, i) {
     return { row: sc.first + i, name: wb_str_(r[0]), snack: wb_num_(r[1]), lunch: wb_num_(r[2]), snackCost: wb_num_(r[3]), lunchCost: wb_num_(r[4]) };
   });
-  const weeks = st.getRange(wk.first, 2, wk.last - wk.first + 1, 9).getValues().map(function (r, i) {
+  const weeks = rows(wk.first, wk.last, 2, 9).map(function (r, i) {
     return { row: wk.first + i, batch: r[0], start: wb_day_(ss, r[1]), end: wb_day_(ss, r[2]), due: wb_day_(ss, r[3]),
              labour: r[4] === '' ? '' : wb_num_(r[4]), gas: r[5] === '' ? '' : wb_num_(r[5]), util: r[6] === '' ? '' : wb_num_(r[6]),
              other: r[7] === '' ? '' : wb_num_(r[7]), fixed: wb_num_(r[8]) };
   }).filter(function (w) { return w.start; });
+  // account numbers are read as displayed text (a number cell would lose leading zeros)
   const pay = { accounts: st.getRange(WA.pay.first, WA.pay.col, WA.pay.last - WA.pay.first + 1, 3).getDisplayValues().map(function (r, i) {
                   return { row: WA.pay.first + i, bank: wb_str_(r[0]), number: wb_str_(r[1]), name: wb_str_(r[2]) };
                 }),
-                greeting: wb_str_(st.getRange(WA.pay.greeting).getValue()), thanks: wb_str_(st.getRange(WA.pay.thanks).getValue()) };
-  const asOfCell = st.getRange('C17');
+                greeting: wb_str_(v(WA.pay.greeting)), thanks: wb_str_(v(WA.pay.thanks)) };
   const settings = {
     schools: schools, weeks: weeks, pay: pay,
-    general: { biz: wb_str_(st.getRange('C15').getValue()) || 'MaMaChiCa Kitchen', dueDays: wb_num_(st.getRange('C16').getValue()),
-               asOf: wb_day_(ss, asOfCell.getValue()), asOfLive: String(asOfCell.getFormula() || '').toUpperCase().indexOf('TODAY') >= 0,
-               cutFee: wb_num_(st.getRange('C18').getValue()), cutBasis: wb_str_(st.getRange('C19').getValue()) || 'Off',
-               link: wb_str_(st.getRange('M17').getValue()),
-               logo: (function (v) { v = String(v || ''); return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(v) ? v : ''; })(st.getRange(WA.logo).getValue()) },
+    general: { biz: wb_str_(v('C15')) || 'MaMaChiCa Kitchen', dueDays: wb_num_(v('C16')),
+               asOf: wb_day_(ss, v('C17')), asOfLive: String(st.getRange('C17').getFormula() || '').toUpperCase().indexOf('TODAY') >= 0,
+               cutFee: wb_num_(v('C18')), cutBasis: wb_str_(v('C19')) || 'Off',
+               link: wb_str_(v('M17')),
+               logo: (function (x) { x = String(x || ''); return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(x) ? x : ''; })(v(WA.logo)) },
     lists: { status: list('L8:L12'), payment: list(WA.payment), days: list('N8:N12'), forMeal: list('S8:S12'),
              repeat: list(WA.repeat), basis: list('AA8:AA12') }
   };
