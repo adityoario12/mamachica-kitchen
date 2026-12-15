@@ -65,21 +65,29 @@ function wa_publicInfo() {
 }
 
 /** Saves one order (and the student's details) - same rules as the Order Form tab. */
-function wa_submit(pin, p) {
+/** opts.lite = true (the web page): answer as soon as the order is written, without re-reading the whole sheet;
+ *  the page then reloads its data in the background. ms = where the time went, for checking speed. */
+function wa_submit(pin, p, opts) {
+  const t0 = new Date().getTime(), lite = !!(opts && opts.lite === true);
   return wa_guard_(pin, function (ss) {
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(15000)) return { ok: false, error: 'Another order is being saved. Try again in a few seconds.' };
+    const t1 = new Date().getTime();
+    let out;
     try {
       const r = wa_record_(ss, p || {});
       if (r.error) return { ok: false, error: r.error };
       const res = saveOrder_(ss, r.rec);
       if (res.error) return { ok: false, error: res.error };
-      return { ok: true, name: res.name, weeks: res.n, isNew: res.isNew, start: ymd_(ss, r.rec.start),
-               message: 'Saved ' + res.name + ' · ' + res.n + ' week' + (res.n === 1 ? '' : 's') + (res.isNew ? ' · new student' : ''),
-               bundle: wb_fresh_(ss) };
+      out = { ok: true, name: res.name, weeks: res.n, isNew: res.isNew, start: ymd_(ss, r.rec.start),
+              message: 'Saved ' + res.name + ' · ' + res.n + ' week' + (res.n === 1 ? '' : 's') + (res.isNew ? ' · new student' : '') };
     } finally {
       lock.releaseLock();
     }
+    const t2 = new Date().getTime();
+    if (!lite) out.bundle = wb_fresh_(ss);
+    out.ms = { pinAndLock: t1 - t0, save: t2 - t1, reload: lite ? 0 : new Date().getTime() - t2, total: new Date().getTime() - t0 };
+    return out;
   });
 }
 

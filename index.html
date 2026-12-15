@@ -1130,9 +1130,13 @@ registerPage({ key: 'form', label: 'Order Form', render: function (root) {
     var p = collect(), bad = check(p); result.innerHTML = '';
     if (bad) { result.appendChild(h('div', { class: 'banner err' }, '✖ ' + bad)); return; }
     App.ui.formWeek = p.start; App.ui.formRepeat = p.repeat; saveUi();
-    var r = await act(saveBtn, function () { return api('wa_submit', p); }, false);
-    if (r) {                                         // the page redraws with fresh data; show the result on the new form
-      App.formResult = { kind: 'ok', text: '✔ ' + r.message + ' (from ' + fd(r.start) + ')' };
+    var tSave = Date.now();
+    var r = await act(saveBtn, function () { return api('wa_submit', p, { lite: true }); }, false);
+    if (r) {                                         // saved: show the result now; the data reloads in the background
+      var secs = ((Date.now() - tSave) / 1000).toFixed(1);
+      if (window.console && r.ms) console.log('[save timing ms]', JSON.stringify(r.ms), 'round trip', Date.now() - tSave);
+      App.formResult = { kind: 'ok', text: '✔ ' + r.message + ' (from ' + fd(r.start) + ') · saved in ' + secs + ' s. Updating the figures…' };
+      if (!r.bundle) reloadAfterSave();
       App.log.unshift({ text: r.name + ' · ' + r.weeks + ' week' + (r.weeks === 1 ? '' : 's'), at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
       route();
     } else result.appendChild(h('div', { class: 'banner err' }, '✖ Not saved — see the message at the bottom of the screen.'));
@@ -2043,6 +2047,17 @@ async function unlock(pin, silent) {
     clearTimeout(slow); busy.hidden = true; btn.disabled = false; inp.disabled = false; btn.textContent = 'Unlock';
     if (!App.ready) inp.focus();
   }
+}
+// After a quick save (no data in the answer): fetch the fresh data without blocking the next order.
+function reloadAfterSave() {
+  var pin = App.pin;
+  call('wa_bundle', pin).then(function (r) {
+    if (App.pin !== pin || !r || !r.ok) return;
+    if (App.page === 'form') {                    // don't redraw the Order Form under someone typing the next order
+      App.d = Older.merge(r); App.stale = 0; renderChrome(); Snap.save();
+      var b = document.querySelector('#view .banner.ok'); if (b) b.textContent = b.textContent.replace('Updating the figures…', 'Figures updated.');
+    } else setData(r);
+  }, function (e) { toast('Saved, but the figures could not be reloaded: ' + e.message + ' Press ⟳ Refresh.', 'err'); });
 }
 function backgroundRefresh(pin) {
   call('wa_bundle', pin).then(function (r) {

@@ -128,10 +128,12 @@ function submitOrderForm_() {
  *       extras (optional, from xo_norm_: 3 x { name, price, days[5] }; undefined = leave extras as they are) }
  */
 function saveOrder_(ss, r) {
-  const problem = validate_(ss, r);
+  // Settings weeks and the student's Master Data row are looked up once and shared by every step below.
+  const all = allWeeks_(ss), md = ss.getSheetByName(MD.sheet), mdRow = findMasterRow_(md, r.name);
+  const problem = validate_(ss, r, all, md, mdRow);
   if (problem) return { error: problem };
-  const weeks = weeksFor_(ss, r.start, r.repeat);
-  const isNew = upsertMaster_(ss, r);
+  const weeks = weeksFor_(ss, r.start, r.repeat, all);
+  const isNew = upsertMaster_(ss, r, md, mdRow);
   const n = upsertOrders_(ss, r, weeks);
   SpreadsheetApp.flush();
   wb_cacheClear_();
@@ -150,16 +152,16 @@ function readForm_(f) {
   };
 }
 
-function validate_(ss, r) {
+function validate_(ss, r, allWeeks, md, mdRow) {
   if (!r.name) return 'Enter the student name.';
   if (r.status !== 'Joining' && r.status !== 'Not joining') return 'Pick a Status (Joining / Not joining).';
   if (!(r.start instanceof Date)) return 'Pick the start week.';
   if (!r.repeat) return 'Pick how many weeks to repeat.';
-  const weeks = allWeeks_(ss);
+  const weeks = allWeeks || allWeeks_(ss);
   const key = ymd_(ss, r.start);
   if (!weeks.some(function (w) { return ymd_(ss, w) === key; })) return 'That start week is not in Settings > weekly setup.';
-  const md = ss.getSheetByName(MD.sheet);
-  const row = findMasterRow_(md, r.name);
+  md = md || ss.getSheetByName(MD.sheet);
+  const row = mdRow === undefined ? findMasterRow_(md, r.name) : mdRow;
   if (!row && (!r.school || !r.cls)) return 'New student: School and Class are required.';
   const hasExtra = (r.extras || []).some(function (e) { return e.name; });
   if (r.status === 'Joining' && !hasExtra && !r.snack.concat(r.lunch).some(Boolean)) return 'Joining student: tick at least one Snack, Lunch or Extra Order day.';
@@ -178,25 +180,28 @@ function findMasterRow_(md, name) {
   return 0;
 }
 
-function upsertMaster_(ss, r) {
-  const md = ss.getSheetByName(MD.sheet);
-  let row = findMasterRow_(md, r.name);
-  const isNew = row === 0;
+function upsertMaster_(ss, r, md, knownRow) {
+  md = md || ss.getSheetByName(MD.sheet);
+  let row = knownRow === undefined ? findMasterRow_(md, r.name) : knownRow;
+  const isNew = !row;
   if (isNew) {
     const vals = md.getRange(MD.first, MD.name, MD.last - MD.first + 1, 1).getValues();
     for (let i = 0; i < vals.length; i++) if (String(vals[i][0]).trim() === '') { row = MD.first + i; break; }
     if (!row) throw new Error('Master Data is full (150 students).');
-    md.getRange(row, MD.name).setValue(r.name);
   }
-  if (!isNew) r.name = String(md.getRange(row, MD.name).getValue()).trim();   // keep the stored spelling
-  md.getRange(row, MD.status).setValue(r.status);                       // status is always updated
-  const setIf = function (col, v) { if (v !== '' && v !== null && v !== undefined) md.getRange(row, col).setValue(v); };
+  // One read of B..R and one write of B..K instead of a call per field. Only the input columns B..K are written.
+  const cur = md.getRange(row, MD.name, 1, MD.joined - MD.name + 1).getValues()[0];      // B..R
+  const at = function (col) { return col - MD.name; };
+  if (isNew) cur[at(MD.name)] = r.name;
+  else r.name = String(cur[at(MD.name)]).trim();                         // keep the stored spelling
+  cur[at(MD.status)] = r.status;                                         // status is always updated
+  const setIf = function (col, v) { if (v !== '' && v !== null && v !== undefined) cur[at(col)] = v; };
   setIf(MD.school, r.school); setIf(MD.cls, r.cls); setIf(MD.special, r.special); setIf(MD.cutlery, r.cutlery);
   setIf(MD.deliver, r.deliver || (isNew ? 'School' : ''));
   setIf(MD.address, r.address); setIf(MD.note, r.note);
-  if (r.phone) md.getRange(row, MD.phone).setNumberFormat('@').setValue(r.phone);   // text keeps the leading 0
-  const joined = md.getRange(row, MD.joined);
-  if (r.status === 'Joining' && joined.isBlank()) joined.setValue(r.start);
+  if (r.phone) { md.getRange(row, MD.phone).setNumberFormat('@'); cur[at(MD.phone)] = r.phone; }   // text keeps the leading 0
+  md.getRange(row, MD.name, 1, MD.note - MD.name + 1).setValues([cur.slice(0, MD.note - MD.name + 1)]);
+  if (r.status === 'Joining' && cur[at(MD.joined)] === '') md.getRange(row, MD.joined).setValue(r.start);
   if (r.status === 'Joining' && r.extras) xo_writeStanding_(md, row, r.extras);      // the student's latest extra orders
   return isNew;
 }
@@ -207,9 +212,9 @@ function allWeeks_(ss) {
     .map(function (v) { return v[0]; }).filter(function (v) { return v instanceof Date; });
 }
 
-function weeksFor_(ss, start, repeat) {
+function weeksFor_(ss, start, repeat, allWeeks) {
   const startKey = ymd_(ss, start);
-  const upcoming = allWeeks_(ss).filter(function (w) { return ymd_(ss, w) >= startKey; });
+  const upcoming = (allWeeks || allWeeks_(ss)).filter(function (w) { return ymd_(ss, w) >= startKey; });
   if (repeat === 'All upcoming weeks') return upcoming;
   const n = parseInt(repeat, 10);
   return upcoming.slice(0, isNaN(n) ? 1 : n);
@@ -227,21 +232,34 @@ function upsertOrders_(ss, r, weeks) {
   });
   const joining = r.status === 'Joining';
   const ticks = joining ? r.snack.concat(r.lunch) : new Array(10).fill(false);
-  let written = 0;
-  weeks.forEach(function (w) {
+  const xo = r.extras ? (joining ? xo_cells_(r.extras) : xo_cells_([])) : null;
+  const targets = weeks.map(function (w) {
     const key = ymd_(ss, w) + '|' + r.name.toLowerCase();
     let row = index[key], created = false;
     if (!row) { row = empty.shift(); created = true; }
     if (!row) throw new Error('Orders is full (1,000 rows).');
-    od.getRange(row, OD.week, 1, 3).setValues([[w, r.name, r.status]]);
-    od.getRange(row, OD.meals, 1, 10).setValues([ticks]);
-    if (r.note) od.getRange(row, OD.note).setValue(r.note);
-    if (!joining) od.getRange(row, OD.payment).clearContent();
-    else if (r.payment) od.getRange(row, OD.payment).setValue(r.payment);
-    else if (created) od.getRange(row, OD.payment).setValue('Unpaid');
-    if (r.extras) od.getRange(row, OD.xFirst, 1, OD.xCells).setValues([joining ? xo_cells_(r.extras) : xo_cells_([])]);
-    written++;
-  });
+    return { row: row, w: w, created: created };
+  }).sort(function (a, b) { return a.row - b.row; });
+
+  // Write each run of neighbouring rows with a few block writes (A:C, G:Q, X, BG:CA) instead of 3-6 calls per week.
+  // Only input columns are written; D:F, R:W and the formula columns are never touched.
+  if (!targets.length) return 0;
+  const lo = targets[0].row, span = targets[targets.length - 1].row - lo + 1;
+  const notes = od.getRange(lo, OD.note, span, 1).getValues();                    // G (kept when no new note)
+  const pays = od.getRange(lo, OD.payment, span, 1).getValues();                  // X (kept for existing rows)
+  let i = 0;
+  while (i < targets.length) {
+    let j = i; while (j + 1 < targets.length && targets[j + 1].row === targets[j].row + 1) j++;
+    const run = targets.slice(i, j + 1), top = run[0].row, n = run.length;
+    od.getRange(top, OD.week, n, 3).setValues(run.map(function (t) { return [t.w, r.name, r.status]; }));
+    od.getRange(top, OD.note, n, 11).setValues(run.map(function (t) { return [r.note ? r.note : notes[t.row - lo][0]].concat(ticks); }));
+    od.getRange(top, OD.payment, n, 1).setValues(run.map(function (t) {
+      return [!joining ? '' : r.payment ? r.payment : t.created ? 'Unpaid' : pays[t.row - lo][0]];
+    }));
+    if (xo) od.getRange(top, OD.xFirst, n, OD.xCells).setValues(run.map(function () { return xo; }));
+    i = j + 1;
+  }
+  const written = targets.length;
   return written;
 }
 
