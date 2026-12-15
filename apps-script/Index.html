@@ -1889,7 +1889,7 @@ $('#lockForm').addEventListener('submit', function (ev) { ev.preventDefault(); v
 $('#lockBtn').addEventListener('click', function () { lockNow(''); });
 $('#refresh').addEventListener('click', async function () {
   var b = $('#refresh'); b.disabled = true;
-  try { await api('wa_bundle'); toast('Reloaded from the sheet'); } catch (e) { toast(e.message, 'err'); } finally { b.disabled = false; }
+  try { await api('wa_bundle', true); toast('Reloaded from the sheet'); } catch (e) { toast(e.message, 'err'); } finally { b.disabled = false; }
 });
 
 Logo.init();

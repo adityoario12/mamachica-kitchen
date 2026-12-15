@@ -16,8 +16,71 @@
 // Master Data: T..AB latest extra orders (3 x name, price, days text), AC total extras.
 const WD = { ordersCols: 83, mdCols: 29, ledgerCols: 19, ledgerFirst: 7, ledgerLast: 271, ingFirst: 11, ingLast: 210, ingCols: 13 };
 
-function wa_bundle(pin) {
-  return wa_guard_(pin, function (ss) { const b = wb_build_(ss); b.ok = true; return b; });
+/** Login / refresh. fresh = true (the Refresh button) always reads the sheet; otherwise a copy up to 5 minutes old may be used. */
+function wa_bundle(pin, fresh) {
+  return wa_guard_(pin, function (ss) {
+    const b = (fresh === true ? null : wb_cacheGet_()) || wb_fresh_(ss);
+    b.ok = true;
+    return b;
+  });
+}
+
+// ---------- 5-minute cache of the bundle (server side, after the PIN check) ----------
+// Reading every tab is the slow part of a login. The finished bundle is kept in the script cache for 5 minutes, gzipped
+// and split into pieces under CacheService's 100 KB limit. It is thrown away whenever anything changes the sheet:
+// every save from the web page, the Order Form tab, the copy-week menu, and any edit a person makes (onCateringEdit).
+// Changes that bypass all of those (another script, an import) show up within 5 minutes, or at once with Refresh.
+const WB_CACHE = { key: 'wb_bundle_v1', gen: 'wb_bundle_v1_gen', ttl: 300, piece: 90000, maxPieces: 60 };
+// "gen" changes on every write. A bundle is cached together with the gen it was read under, and is only used while the
+// gen is still the same, so a copy read before (or during) a change is never served after it.
+
+/** Builds the bundle from the sheet and caches it, unless the sheet changed while it was being read. */
+function wb_fresh_(ss) {
+  const gen = wb_cacheGen_(), b = wb_build_(ss);
+  wb_cachePut_(b, gen);
+  return b;
+}
+
+function wb_cacheGen_() {
+  try { return String(CacheService.getScriptCache().get(WB_CACHE.gen) || '0'); } catch (err) { return null; }
+}
+
+function wb_cachePut_(b, gen) {
+  try {
+    if (gen === null) return;
+    const c = CacheService.getScriptCache();
+    if (String(c.get(WB_CACHE.gen) || '0') !== gen) return;               // changed during the read: don't cache old data
+    const z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(b), 'application/json')).getBytes());
+    const parts = {}; let n = 0;
+    for (let i = 0; i < z.length; i += WB_CACHE.piece) parts[WB_CACHE.key + '_' + (n++)] = z.slice(i, i + WB_CACHE.piece);
+    if (n > WB_CACHE.maxPieces) return;
+    parts[WB_CACHE.key] = n + '|' + gen;                                  // header: piece count | gen it was read under
+    c.putAll(parts, WB_CACHE.ttl);
+  } catch (err) { /* the cache is only a speed-up: never fail a login because of it */ }
+}
+
+function wb_cacheGet_() {
+  try {
+    const c = CacheService.getScriptCache();
+    const got = c.getAll([WB_CACHE.key, WB_CACHE.gen]), head = String(got[WB_CACHE.key] || '').split('|');
+    const n = parseInt(head[0], 10);
+    if (!(n > 0) || head[1] !== String(got[WB_CACHE.gen] || '0')) return null;
+    const keys = []; for (let i = 0; i < n; i++) keys.push(WB_CACHE.key + '_' + i);
+    const parts = c.getAll(keys);
+    let z = '';
+    for (let i = 0; i < n; i++) { if (!parts[keys[i]]) return null; z += parts[keys[i]]; }
+    const json = Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip')).getDataAsString();
+    return JSON.parse(json);
+  } catch (err) { return null; }
+}
+
+/** Marks the cached bundle as out of date. Called after anything that writes to the sheet. */
+function wb_cacheClear_() {
+  try {
+    const c = CacheService.getScriptCache();
+    c.put(WB_CACHE.gen, new Date().getTime() + '.' + Math.floor(Math.random() * 1e9), 21600);
+    c.remove(WB_CACHE.key);
+  } catch (err) { }
 }
 
 // Monday (yyyy-MM-dd) of the week containing a yyyy-MM-dd date; '' for blanks.
