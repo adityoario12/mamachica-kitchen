@@ -14,7 +14,7 @@
 // AF cutlery add-on, AG due date, BA extra charge, BB credit,
 // BG..CA extra orders (3 x name, price per portion, Mon-Fri ticks), CE extra orders total (formula).
 // Master Data: T..AB latest extra orders (3 x name, price, days text), AC total extras.
-const WD = { ordersCols: 83, mdCols: 29, ledgerCols: 19, ledgerFirst: 7, ledgerLast: 271, ingFirst: 11, ingLast: 210, ingCols: 13 };
+const WD = { recentWeeks: 8, ordersCols: 83, mdCols: 29, ledgerCols: 19, ledgerFirst: 7, ledgerLast: 271, ingFirst: 11, ingLast: 210, ingCols: 13 };
 
 /** Login / refresh. fresh = true (the Refresh button) always reads the sheet; otherwise a copy up to 5 minutes old may be used. */
 function wa_bundle(pin, fresh) {
@@ -23,6 +23,11 @@ function wa_bundle(pin, fresh) {
     b.ok = true;
     return b;
   });
+}
+
+/** Every order row (the login bundle only carries recent weeks plus anything still unpaid, overdue or in credit). */
+function wa_ordersAll(pin) {
+  return wa_guard_(pin, function (ss) { return { ok: true, orders: wb_orders_(ss).orders }; });
 }
 
 // ---------- 5-minute cache of the bundle (server side, after the PIN check) ----------
@@ -90,6 +95,36 @@ function wb_monday_(ymd) {
   d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
   return d.toISOString().slice(0, 10);
 }
+/** Reads every used Orders row. Returns { orders, names (column B, all 1,000 rows), total }. */
+function wb_orders_(ss) {
+  const od = ss.getSheetByName(OD.sheet), total = OD.last - OD.first + 1;
+  const names = od.getRange(OD.first, 2, total, 1).getValues();
+  let lastIdx = -1;
+  for (let i = names.length - 1; i >= 0; i--) { if (wb_str_(names[i][0]) !== '') { lastIdx = i; break; } }
+  const orders = [];
+  if (lastIdx >= 0) {
+    od.getRange(OD.first, 1, lastIdx + 1, WD.ordersCols).getValues().forEach(function (r, i) {
+      if (wb_str_(r[1]) === '' || !(r[0] instanceof Date)) return;
+      const t = function (from) { return r.slice(from, from + 5).map(function (v) { return v === true; }); };
+      orders.push({ row: OD.first + i, week: ymd_(ss, r[0]), name: wb_str_(r[1]), status: wb_str_(r[2]), school: wb_str_(r[3]), cls: wb_str_(r[4]),
+        special: wb_str_(r[5]), note: wb_str_(r[6]), snack: t(7), lunch: t(12), deliver: wb_str_(r[17]), dest: wb_str_(r[18]),
+        snackQty: wb_num_(r[19]), lunchQty: wb_num_(r[20]), value: wb_num_(r[21]), orderStatus: wb_str_(r[22]), payment: wb_str_(r[23]),
+        paid: wb_num_(r[24]), unpaid: wb_num_(r[25]), overdue: wb_num_(r[26]), tf: typeof r[28] === 'number' ? r[28] : null,
+        cutOverride: wb_str_(r[57]), snackPrice: wb_num_(r[29]), lunchPrice: wb_num_(r[30]), cutlery: wb_num_(r[31]), due: wb_day_(ss, r[32]),
+        extra: wb_num_(r[52]), credit: wb_num_(r[53]),
+        extras: [0, 1, 2].map(function (k) {
+          const b = 58 + 7 * k;
+          return { name: wb_str_(r[b]), price: r[b + 1] === '' ? '' : wb_num_(r[b + 1]), days: t(b + 2) };
+        }),
+        extrasTotal: wb_num_(r[82]) });
+    });
+  }
+  return { orders: orders, names: names, total: total };
+}
+function wb_addDays_(ymd, n) {
+  const p = ymd.split('-'), d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n));
+  return d.toISOString().slice(0, 10);
+}
 function wb_num_(v) { return typeof v === 'number' ? v : (v === '' || v === null || v === undefined || isNaN(Number(v)) ? 0 : Number(v)); }
 function wb_str_(v) { return v === null || v === undefined ? '' : String(v).trim(); }
 function wb_day_(ss, v) { return v instanceof Date ? ymd_(ss, v) : ''; }
@@ -154,29 +189,13 @@ function wb_build_(ss) {
       joined: wb_day_(ss, r[17]), credit: wb_num_(r[18]) });
   });
 
-  // ----- orders: read only down to the last used row -----
-  const od = ss.getSheetByName(OD.sheet), total = OD.last - OD.first + 1;
-  const names = od.getRange(OD.first, 2, total, 1).getValues();
-  let lastIdx = -1;
-  for (let i = names.length - 1; i >= 0; i--) { if (wb_str_(names[i][0]) !== '') { lastIdx = i; break; } }
-  const orders = [];
-  if (lastIdx >= 0) {
-    od.getRange(OD.first, 1, lastIdx + 1, WD.ordersCols).getValues().forEach(function (r, i) {
-      if (wb_str_(r[1]) === '' || !(r[0] instanceof Date)) return;
-      const t = function (from) { return r.slice(from, from + 5).map(function (v) { return v === true; }); };
-      orders.push({ row: OD.first + i, week: ymd_(ss, r[0]), name: wb_str_(r[1]), status: wb_str_(r[2]), school: wb_str_(r[3]), cls: wb_str_(r[4]),
-        special: wb_str_(r[5]), note: wb_str_(r[6]), snack: t(7), lunch: t(12), deliver: wb_str_(r[17]), dest: wb_str_(r[18]),
-        snackQty: wb_num_(r[19]), lunchQty: wb_num_(r[20]), value: wb_num_(r[21]), orderStatus: wb_str_(r[22]), payment: wb_str_(r[23]),
-        paid: wb_num_(r[24]), unpaid: wb_num_(r[25]), overdue: wb_num_(r[26]), tf: typeof r[28] === 'number' ? r[28] : null,
-        cutOverride: wb_str_(r[57]), snackPrice: wb_num_(r[29]), lunchPrice: wb_num_(r[30]), cutlery: wb_num_(r[31]), due: wb_day_(ss, r[32]),
-        extra: wb_num_(r[52]), credit: wb_num_(r[53]),
-        extras: [0, 1, 2].map(function (k) {
-          const b = 58 + 7 * k;
-          return { name: wb_str_(r[b]), price: r[b + 1] === '' ? '' : wb_num_(r[b + 1]), days: t(b + 2) };
-        }),
-        extrasTotal: wb_num_(r[82]) });
-    });
-  }
+  // ----- orders: recent weeks, plus older rows that still matter (unpaid, overdue, credit) -----
+  // Older, fully settled weeks are left out so the login stays the same size all year; the page asks for them
+  // (wa_ordersAll) when someone opens the Orders tab or picks an older week.
+  const od_ = wb_orders_(ss), today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const ordersFrom = wb_addDays_(wb_monday_(today), -7 * WD.recentWeeks);
+  const orders = od_.orders.filter(function (o) { return o.week >= ordersFrom || o.unpaid > 0 || o.overdue > 0 || o.credit > 0; });
+  const names = od_.names, total = od_.total;
 
   // ----- ledger (one row per catering day) -----
   const lg = ss.getSheetByName('Ledger'), ledger = [];
@@ -206,6 +225,6 @@ function wb_build_(ss) {
     ingredients: { used: ingredients.length, max: WD.ingLast - WD.ingFirst + 1 }
   };
 
-  return { tz: tz, today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), settings: settings, students: students,
-           orders: orders, ledger: ledger, ingredients: ingredients, capacity: capacity };
+  return { tz: tz, today: today, settings: settings, students: students,
+           orders: orders, ordersFrom: ordersFrom, ledger: ledger, ingredients: ingredients, capacity: capacity };
 }
