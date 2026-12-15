@@ -470,7 +470,11 @@ async function api(fn) {
   if (r.bundle) setData(r.bundle);
   return r;
 }
-function setData(b) { App.d = b; if (App.ready) { renderChrome(); route(); } }
+function setData(b) {
+  b = Older.merge(b); App.d = b; App.stale = 0;
+  if (App.ready) { renderChrome(); route(); }
+  Snap.save();
+}
 
 /* ---------- calculations (the sheet already prices each order; these only filter and add up) ---------- */
 var C = {
@@ -825,7 +829,8 @@ function renderChrome() {
   var d = App.d; if (!d) return;
   $('#biz').textContent = d.settings.general.biz;
   Logo.set(d.settings.general.logo || '');
-  $('#asof').textContent = 'as of ' + fdl(d.settings.general.asOf || d.today) + ' · ' + d.students.length + ' students';
+  $('#asof').textContent = 'as of ' + fdl(d.settings.general.asOf || d.today) + ' · ' + d.students.length + ' students' +
+    (App.stale ? ' · saved copy from ' + new Date(App.stale).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ', updating…' : '');
   document.title = d.settings.general.biz + ' · Dashboard';
 }
 function buildTabs() {
@@ -842,6 +847,29 @@ function route() {
   try { page.render(view); }
   catch (e) { view.appendChild(h('div', { class: 'banner err' }, 'This page could not be drawn: ' + e.message)); if (window.console) console.error(e); }
   window.scrollTo(0, y);
+  Older.check();
+}
+
+/* ---------- warn before a fixed-size table in the sheet runs out of rows, or the week list runs out ---------- */
+function capacityWarnings() {
+  var out = [], cap = App.d.capacity || {}, WARN = 0.8;
+  [['orders', 'Orders', 'new orders and copied weeks cannot be saved', 'add rows or archive old batches'],
+   ['students', 'Master Data', 'new students cannot be added', 'add rows or remove students who have left'],
+   ['ingredients', 'Ingredients', 'new purchase lines cannot be added', 'add rows or archive old purchases']].forEach(function (t) {
+    var c = cap[t[0]]; if (!c || !c.max || c.used / c.max < WARN) return;
+    var full = c.used >= c.max, rows = ' (' + nf(c.used) + ' of ' + nf(c.max) + ' rows). ';
+    out.push(h('div', { class: 'banner ' + (full ? 'err' : 'warn'), role: 'status' }, full
+      ? 'The ' + t[1] + ' sheet is full' + rows + 'Until you ' + t[3] + ', ' + t[2] + '.'
+      : 'The ' + t[1] + ' sheet is ' + Math.round(100 * c.used / c.max) + '% full' + rows + 'When it is full, ' + t[2] + ', so ' + t[3] + ' before then.'));
+  });
+  var ws = C.weeks(), last = ws.length ? ws[ws.length - 1].start : '', today = App.d.today;
+  if (last && today) {
+    var left = Math.floor((Date.parse(last) - Date.parse(today)) / (7 * 864e5)) + 1;
+    if (left <= 8) out.push(h('div', { class: 'banner ' + (left <= 0 ? 'err' : 'warn'), role: 'status' },
+      left <= 0 ? 'The week list in Settings has run out (last week ' + fdl(last) + '). Add more weeks so new orders can be entered.'
+                : 'Only ' + left + ' week' + (left === 1 ? '' : 's') + ' left in the Settings week list (last week ' + fdl(last) + '). Add more weeks soon.'));
+  }
+  return out;
 }
 
 /* ============ Dashboard ============ */
@@ -851,6 +879,7 @@ registerPage({ key: 'dashboard', label: 'Dashboard', render: function (root) {
   var waMap = {}; App.d.students.forEach(function (s) { waMap[lc(s.name)] = s.wa; });
 
   root.appendChild(pageTitle('Student catering dashboard', g.biz + '  ·  Batch ' + C.batch(w) + '  ·  ' + fdd(w) + ' – ' + fdl(addDays(w, 4))));
+  capacityWarnings().forEach(function (b) { root.appendChild(b); });
   root.appendChild(h('div', { class: 'bar' },
     ctl('Active week (Monday)', weekSelect(w, function (v) { App.ui.week = v; saveUi(); route(); })),
     ctl('Day to view', selectEl(DAYFULL.map(function (n, i) { return { value: i, label: n }; }), dy, function (v) { App.ui.day = +v; saveUi(); route(); })),
@@ -1761,6 +1790,21 @@ registerPage({ key: 'settings', label: 'Settings', render: function (root) {
     h('div', { class: 'themeprev' }, h('button', { type: 'button', class: 'btn primary sm' }, 'Primary button'), h('span', { class: 'pill paid' }, 'Paid'), h('span', { class: 'pill unpaid' }, 'Unpaid'), h('span', { class: 'pill overdue' }, 'Overdue'), h('a', { href: '#', onclick: function (e) { e.preventDefault(); } }, 'Link')),
     note, h('div', null, reset))));
 
+  /* ----- saved copy for instant open (this device) ----- */
+  var snapNote = h('p', { class: 'hint', style: { margin: 0 } }), snapBtns = h('div', { class: 'btns', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } });
+  var snapPaint = function () {
+    snapBtns.innerHTML = '';
+    if (!Snap.ok()) { snapNote.textContent = 'This browser cannot keep an encrypted copy, so every unlock reads the sheet.'; return; }
+    var inf = Snap.info();
+    snapNote.textContent = Snap.off() ? 'Off: every unlock reads the sheet, nothing is kept on this device.'
+      : 'On: the last data you saw is kept in this browser, encrypted with the PIN, so the next unlock opens at once and then refreshes from the sheet.' +
+        (inf ? ' Saved ' + new Date(inf.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' (' + inf.kb + ' KB).' : '') +
+        ' Turn it off on shared devices.';
+    snapBtns.appendChild(h('button', { type: 'button', class: 'btn ghost sm', onclick: function () { Snap.setOff(!Snap.off()); if (!Snap.off()) Snap.save(); setTimeout(snapPaint, 600); toast(Snap.off() ? 'Saved copy deleted and turned off on this device.' : 'Saved copy turned on.'); } }, Snap.off() ? 'Turn on' : 'Turn off and delete'));
+  };
+  snapPaint();
+  root.appendChild(card('Instant open (this device)', h('div', { class: 'grid' }, snapNote, snapBtns)));
+
   /* ----- lists (read-only) ----- */
   var chips = function (a) { return a.map(function (x) { return pill(x); }); };
   root.appendChild(card('6 · Dropdown lists (fixed)', h('div', { class: 'grid' },
@@ -1831,6 +1875,86 @@ registerPage({ key: 'guide', label: 'Guide', render: function (root) {
     h('p', { class: 'hint' }, 'The Google Sheet keeps working on its own: you can still edit it directly, and this page shows the result after ⟳ Refresh.')));
 } });
 
+/* ============ older weeks: loaded on demand ============ */
+// The login carries the last 8 weeks of orders plus every older row that is still unpaid, overdue or in credit
+// (so overdue totals, credit and payment reminders are always complete). The rest is fetched when someone opens
+// the Orders tab or picks an older week.
+var Older = {
+  busy: false, all: null,                        // all = full order list once loaded (kept across saves)
+  needed: function () {
+    var d = App.d; if (!d || !d.ordersFrom) return false;
+    if (App.page === 'orders') return true;
+    var w = App.ui.week; return !!(w && w < d.ordersFrom && ['dashboard', 'form', 'ingredients', 'finance'].indexOf(App.page) >= 0);
+  },
+  check: function () { if (!Older.busy && Older.needed()) Older.load(false); },
+  load: function (silent) {
+    Older.busy = true;
+    var note = silent ? null : h('div', { class: 'banner info', role: 'status' }, 'Loading older weeks from the sheet…'), v = $('#view');
+    if (note && v) v.insertBefore(note, v.firstChild);
+    api('wa_ordersAll').then(function (r) {
+      Older.busy = false;
+      if (!App.d) return;
+      Older.all = r.orders; App.d.orders = r.orders; App.d.ordersFrom = '';
+      Snap.save(); if (App.ready) route();
+    }, function (e) { Older.busy = false; if (note) note.remove(); toast('Could not load older weeks: ' + e.message, 'err'); });
+  },
+  // A fresh login-size bundle arrives (after a save or a refresh) while older weeks are already on screen:
+  // keep the older, settled rows so nothing disappears, then re-read them quietly in case one changed.
+  merge: function (b) {
+    if (!b || !b.ordersFrom || !Older.all) return b;
+    var seen = {}; b.orders.forEach(function (o) { seen[o.row] = 1; });
+    var keep = Older.all.filter(function (o) { return o.week < b.ordersFrom && !seen[o.row]; });
+    b.orders = keep.concat(b.orders).sort(function (x, y) { return x.row - y.row; }); b.ordersFrom = '';
+    if (!Older.busy) setTimeout(function () { Older.load(true); }, 0);
+    return b;
+  },
+  reset: function () { Older.all = null; Older.busy = false; }
+};
+
+/* ============ saved copy on this device (instant open) ============ */
+// After each load the data is kept in this browser, encrypted with a key made from the PIN (PBKDF2 + AES-GCM).
+// The next unlock with the same PIN opens it at once and refreshes from the sheet in the background. A wrong PIN
+// cannot open it; if the sheet refuses the PIN (changed, or locked after wrong tries) the copy is deleted.
+var Snap = {
+  key: 'mmc_snap_v1', offKey: 'mmc_snap_off', iter: 150000, k: null, timer: null,
+  ok: function () { try { return !!(window.crypto && crypto.subtle && window.TextEncoder && window.localStorage); } catch (e) { return false; } },
+  off: function () { try { return localStorage.getItem(Snap.offKey) === '1'; } catch (e) { return true; } },
+  setOff: function (v) { try { if (v) { localStorage.setItem(Snap.offKey, '1'); Snap.clear(); } else localStorage.removeItem(Snap.offKey); } catch (e) {} },
+  has: function () { try { return !!localStorage.getItem(Snap.key); } catch (e) { return false; } },
+  info: function () { try { var x = JSON.parse(localStorage.getItem(Snap.key) || 'null'); return x ? { at: x.t, kb: Math.round(localStorage.getItem(Snap.key).length / 1024) } : null; } catch (e) { return null; } },
+  clear: function () { Snap.k = null; try { localStorage.removeItem(Snap.key); } catch (e) {} },
+  b64: function (u8) { var s = ''; for (var i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); },
+  unb64: function (s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; },
+  derive: async function (pin, salt) {
+    var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: Snap.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  },
+  save: function () {                            // debounced: several updates in a row write once
+    if (!Snap.ok() || Snap.off() || !App.pin || !App.d) return;
+    clearTimeout(Snap.timer);
+    Snap.timer = setTimeout(async function () {
+      try {
+        var pin = App.pin, d = App.d; if (!pin || !d) return;
+        if (!Snap.k || Snap.k.pin !== pin) { var salt = crypto.getRandomValues(new Uint8Array(16)); Snap.k = { pin: pin, salt: salt, key: await Snap.derive(pin, salt) }; }
+        var iv = crypto.getRandomValues(new Uint8Array(12)), at = Date.now();
+        var ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, Snap.k.key, new TextEncoder().encode(JSON.stringify({ d: d, at: at }))));
+        if (App.pin !== pin) return;              // locked meanwhile
+        localStorage.setItem(Snap.key, JSON.stringify({ v: 1, s: Snap.b64(Snap.k.salt), i: Snap.b64(iv), c: Snap.b64(ct), t: at }));
+      } catch (e) { /* storage full or blocked: instant open is only a convenience */ }
+    }, 400);
+  },
+  open: async function (pin) {                   // -> { d, at } or null (none saved, wrong PIN, or unsupported)
+    if (!Snap.ok() || Snap.off()) return null;
+    try {
+      var x = JSON.parse(localStorage.getItem(Snap.key) || 'null'); if (!x || x.v !== 1) return null;
+      var salt = Snap.unb64(x.s), key = await Snap.derive(pin, salt);
+      var pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Snap.unb64(x.i) }, key, Snap.unb64(x.c));
+      Snap.k = { pin: String(pin), salt: salt, key: key };
+      return JSON.parse(new TextDecoder().decode(pt));
+    } catch (e) { return null; }
+  }
+};
+
 /* ============ boot: lock screen, unlock, idle lock ============ */
 var idleTimer = null, IDLE_MS = 30 * 60 * 1000;
 function resetIdle() { clearTimeout(idleTimer); if (App.pin) idleTimer = setTimeout(function () { lockNow('Locked after 30 minutes without use.'); }, IDLE_MS); }
@@ -1842,7 +1966,7 @@ function showLock(msg) {
   $('#pin').focus();
 }
 function lockNow(msg) {
-  App.pin = ''; App.d = null; App.ready = false; store('wa_pin', null); clearTimeout(idleTimer);
+  App.pin = ''; App.d = null; App.ready = false; App.stale = 0; Older.reset(); store('wa_pin', null); clearTimeout(idleTimer);
   $('#view').innerHTML = ''; var ov = document.querySelectorAll('.overlay'); Array.prototype.forEach.call(ov, function (o) { o.remove(); });
   showLock(msg || '');
 }
@@ -1876,14 +2000,33 @@ async function unlock(pin, silent) {
   $('#lockMsg').hidden = true; busy.textContent = 'Checking the PIN and loading the sheet…'; busy.hidden = false;
   var slow = setTimeout(function () { busy.textContent = 'Still loading. Google\u2019s server is waking up, this can take a few more seconds…'; }, 5000);
   try {
+    var snap = await Snap.open(pin);
+    if (snap && snap.d) {                         // right PIN for the saved copy: open now, refresh in the background
+      App.pin = pin; store('wa_pin', pin); App.d = snap.d; App.stale = snap.at || Date.now(); Older.reset(); Older.all = snap.d.ordersFrom ? null : snap.d.orders; loadUi(); start();
+      backgroundRefresh(pin); return true;
+    }
     var r = await call('wa_bundle', pin);
     if (!r || !r.ok) { store('wa_pin', null); showLock(silent && !(r && r.error) ? '' : (r && r.error) || 'Could not unlock.'); return false; }
-    App.pin = pin; store('wa_pin', pin); App.d = r; loadUi(); start(); return true;
+    App.pin = pin; store('wa_pin', pin); App.d = r; App.stale = 0; Older.reset(); loadUi(); start(); Snap.save(); return true;
   } catch (e) { showLock('Could not reach the server: ' + e.message); return false; }
   finally {
     clearTimeout(slow); busy.hidden = true; btn.disabled = false; inp.disabled = false; btn.textContent = 'Unlock';
     if (!App.ready) inp.focus();
   }
+}
+function backgroundRefresh(pin) {
+  call('wa_bundle', pin).then(function (r) {
+    if (App.pin !== pin) return;
+    if (!r || !r.ok) {
+      if (r && r.auth) { Snap.clear(); lockNow(r.error); } else toast('Showing the saved copy. ' + ((r && r.error) || 'Could not refresh.'), 'err');
+      return;
+    }
+    if (App.page === 'form') {                    // don't redraw the Order Form under someone who is typing
+      App.d = Older.merge(r); App.stale = 0; renderChrome(); Snap.save(); toast('Updated from the sheet');
+    } else setData(r);
+  }, function (e) {
+    if (App.pin === pin) toast('Showing the copy saved on this device. Could not reach the sheet: ' + e.message, 'err');
+  });
 }
 $('#lockForm').addEventListener('submit', function (ev) { ev.preventDefault(); var p = $('#pin').value.trim(); $('#pin').value = ''; unlock(p, false); });
 $('#lockBtn').addEventListener('click', function () { lockNow(''); });
