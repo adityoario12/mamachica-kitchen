@@ -315,7 +315,15 @@ function autofillFromMaster_(f) {
   f.getRange(OF.phone).setNumberFormat('@').setValue(String(md.getRange(row, MD.phone).getDisplayValue() || ''));
 }
 
-function ymd_(ss, d) { return Utilities.formatDate(d, ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd'); }
+// Date -> 'yyyy-MM-dd' in the sheet's time zone. The time zone is looked up once per run and each date is formatted once:
+// the login bundle formats well over a thousand dates, and asking the spreadsheet for its time zone every time was the
+// main cause of the slow PIN login (one round trip to the Sheets service per date).
+var YMD_ = { tz: null, memo: {} };
+function ymd_(ss, d) {
+  if (YMD_.tz === null) YMD_.tz = ss.getSpreadsheetTimeZone();
+  const k = d.getTime();
+  return YMD_.memo[k] || (YMD_.memo[k] = Utilities.formatDate(d, YMD_.tz, 'yyyy-MM-dd'));
+}
 
 // ---------- Catering menu: copy a week of orders to upcoming weeks ----------
 function copyWeekToUpcoming() {
