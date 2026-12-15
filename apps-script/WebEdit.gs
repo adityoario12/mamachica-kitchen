@@ -16,7 +16,8 @@ function we_run_(pin, fn) {
       const res = fn(ss);
       if (res && res.error) return { ok: false, error: res.error };
       SpreadsheetApp.flush();
-      return { ok: true, message: (res && res.message) || 'Saved', bundle: wb_build_(ss) };
+      wb_cacheClear_();
+      return { ok: true, message: (res && res.message) || 'Saved', bundle: wb_fresh_(ss) };
     } finally { lock.releaseLock(); }
   });
 }

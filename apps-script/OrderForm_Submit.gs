@@ -59,6 +59,7 @@ function cateringMenu() {
 // ---------- the one edit handler (installable trigger) ----------
 function onCateringEdit(e) {
   if (!e || !e.range) return;
+  wb_cacheClear_();                                  // a person changed the sheet: the web page must not show the cached copy
   const sh = e.range.getSheet(), name = sh.getName(), row = e.range.getRow(), col = e.range.getColumn();
   if (name === OF.sheet) {
     if (a1_(OF.submit) && row === a1_(OF.submit).row && col === a1_(OF.submit).col) {
@@ -133,6 +134,7 @@ function saveOrder_(ss, r) {
   const isNew = upsertMaster_(ss, r);
   const n = upsertOrders_(ss, r, weeks);
   SpreadsheetApp.flush();
+  wb_cacheClear_();
   return { n: n, isNew: isNew, name: r.name };
 }
 
@@ -372,6 +374,7 @@ function copyWeekToUpcoming() {
   } catch (err) {
     ui.alert('Not finished: ' + err.message);
   } finally {
+    wb_cacheClear_();
     lock.releaseLock();
   }
 }

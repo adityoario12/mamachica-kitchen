@@ -76,7 +76,7 @@ function wa_submit(pin, p) {
       if (res.error) return { ok: false, error: res.error };
       return { ok: true, name: res.name, weeks: res.n, isNew: res.isNew, start: ymd_(ss, r.rec.start),
                message: 'Saved ' + res.name + ' · ' + res.n + ' week' + (res.n === 1 ? '' : 's') + (res.isNew ? ' · new student' : ''),
-               bundle: wb_build_(ss) };
+               bundle: wb_fresh_(ss) };
     } finally {
       lock.releaseLock();
     }
