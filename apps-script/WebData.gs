@@ -199,6 +199,13 @@ function wb_build_(ss) {
       total: total, perPortion: r[10] === '' ? (portions > 0 ? total / portions : 0) : wb_num_(r[10]), bought: r[11] === true, notes: wb_str_(r[12]) });
   });
 
+  // ----- how full the fixed-size tables are (the page warns before one runs out) -----
+  const capacity = {
+    orders: { used: names.filter(function (x) { return wb_str_(x[0]) !== ''; }).length, max: total },
+    students: { used: students.length, max: MD.last - MD.first + 1 },
+    ingredients: { used: ingredients.length, max: WD.ingLast - WD.ingFirst + 1 }
+  };
+
   return { tz: tz, today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), settings: settings, students: students,
-           orders: orders, ledger: ledger, ingredients: ingredients };
+           orders: orders, ledger: ledger, ingredients: ingredients, capacity: capacity };
 }

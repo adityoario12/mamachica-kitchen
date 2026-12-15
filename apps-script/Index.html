@@ -844,6 +844,28 @@ function route() {
   window.scrollTo(0, y);
 }
 
+/* ---------- warn before a fixed-size table in the sheet runs out of rows, or the week list runs out ---------- */
+function capacityWarnings() {
+  var out = [], cap = App.d.capacity || {}, WARN = 0.8;
+  [['orders', 'Orders', 'new orders and copied weeks cannot be saved', 'add rows or archive old batches'],
+   ['students', 'Master Data', 'new students cannot be added', 'add rows or remove students who have left'],
+   ['ingredients', 'Ingredients', 'new purchase lines cannot be added', 'add rows or archive old purchases']].forEach(function (t) {
+    var c = cap[t[0]]; if (!c || !c.max || c.used / c.max < WARN) return;
+    var full = c.used >= c.max, rows = ' (' + nf(c.used) + ' of ' + nf(c.max) + ' rows). ';
+    out.push(h('div', { class: 'banner ' + (full ? 'err' : 'warn'), role: 'status' }, full
+      ? 'The ' + t[1] + ' sheet is full' + rows + 'Until you ' + t[3] + ', ' + t[2] + '.'
+      : 'The ' + t[1] + ' sheet is ' + Math.round(100 * c.used / c.max) + '% full' + rows + 'When it is full, ' + t[2] + ', so ' + t[3] + ' before then.'));
+  });
+  var ws = C.weeks(), last = ws.length ? ws[ws.length - 1].start : '', today = App.d.today;
+  if (last && today) {
+    var left = Math.floor((Date.parse(last) - Date.parse(today)) / (7 * 864e5)) + 1;
+    if (left <= 8) out.push(h('div', { class: 'banner ' + (left <= 0 ? 'err' : 'warn'), role: 'status' },
+      left <= 0 ? 'The week list in Settings has run out (last week ' + fdl(last) + '). Add more weeks so new orders can be entered.'
+                : 'Only ' + left + ' week' + (left === 1 ? '' : 's') + ' left in the Settings week list (last week ' + fdl(last) + '). Add more weeks soon.'));
+  }
+  return out;
+}
+
 /* ============ Dashboard ============ */
 registerPage({ key: 'dashboard', label: 'Dashboard', render: function (root) {
   var g = App.d.settings.general, w = C.weekValue(), dy = C.dayValue(), date = addDays(w, dy);
@@ -851,6 +873,7 @@ registerPage({ key: 'dashboard', label: 'Dashboard', render: function (root) {
   var waMap = {}; App.d.students.forEach(function (s) { waMap[lc(s.name)] = s.wa; });
 
   root.appendChild(pageTitle('Student catering dashboard', g.biz + '  ·  Batch ' + C.batch(w) + '  ·  ' + fdd(w) + ' – ' + fdl(addDays(w, 4))));
+  capacityWarnings().forEach(function (b) { root.appendChild(b); });
   root.appendChild(h('div', { class: 'bar' },
     ctl('Active week (Monday)', weekSelect(w, function (v) { App.ui.week = v; saveUi(); route(); })),
     ctl('Day to view', selectEl(DAYFULL.map(function (n, i) { return { value: i, label: n }; }), dy, function (v) { App.ui.day = +v; saveUi(); route(); })),
